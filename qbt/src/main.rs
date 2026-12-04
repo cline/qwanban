@@ -12,6 +12,12 @@ mod journal;
 mod marks;
 mod observed;
 mod pal;
+#[cfg(windows)]
+mod windows_event_log;
+#[cfg(windows)]
+mod windows_service;
+#[cfg(windows)]
+mod windows_worker;
 
 #[derive(Parser)]
 #[command(about = "Qwanban native support tools", name = "qbt")]
@@ -22,6 +28,18 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum CliCommand {
+    /// Run the Windows status service under the Service Control Manager.
+    #[cfg(windows)]
+    Service,
+    /// Runs in the secure desktop. Spawned by [CliCommand::Service].
+    #[cfg(windows)]
+    Worker {
+        named_pipe_path: PathBuf,
+        nonce: String,
+    },
+    /// Read the local Windows status service's uptime report.
+    #[cfg(windows)]
+    ServiceStatus,
     Screenshot,
     Input,
     Serve {
@@ -50,6 +68,15 @@ enum CliCommand {
 async fn main() -> anyhow::Result<()> {
     let args = Cli::parse();
     match &args.command {
+        #[cfg(windows)]
+        Some(CliCommand::Service) => windows_service::dispatch(),
+        #[cfg(windows)]
+        Some(CliCommand::Worker {
+            named_pipe_path,
+            nonce,
+        }) => windows_worker::run(named_pipe_path, nonce).await,
+        #[cfg(windows)]
+        Some(CliCommand::ServiceStatus) => windows_service::print_status().await,
         Some(CliCommand::Screenshot) => {
             pal::screenshot()?.image.save("screenshot.png")?;
             Ok(())
@@ -72,6 +99,9 @@ async fn main() -> anyhow::Result<()> {
             let artifacts = std::sync::Arc::new(artifacts::ArtifactStore::new(artifact_root)?);
             let shutdown = CancellationToken::new();
             let journal = journal::Journal::open(&artifacts, *max_screenshots)?;
+
+            #[cfg(windows)]
+            windows_worker::spawn_journal_worker_bridge(journal.clone(), shutdown.clone());
 
             eprintln!("artifact root: {}", artifacts.root().display());
 

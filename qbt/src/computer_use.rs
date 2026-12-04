@@ -218,7 +218,7 @@ impl ComputerUseRequest {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ScrollDirection {
     Up,
@@ -763,7 +763,14 @@ async fn handle_request(
             unreachable!("run_sequence is executed by run_sequence()")
         }
         ComputerUseRequest::GetDisplayInfo { id } => {
-            let (width, height) = pal::ScreenSampler::new()?.size_px();
+            let local_size = pal::ScreenSampler::new().map(|sampler| sampler.size_px());
+            let (width, height) = match local_size {
+                Ok(size) => size,
+                Err(_) => {
+                    let shot = tokio::task::spawn_blocking(pal::screenshot).await??;
+                    (shot.image.width() as usize, shot.image.height() as usize)
+                }
+            };
             Ok((
                 ComputerUseResponse::DisplayInfo {
                     id: *id,
@@ -1051,7 +1058,7 @@ async fn click_guard(
     region: (usize, usize, usize, usize),
     state: &ClientState,
 ) -> anyhow::Result<Option<(ComputerUseResponse, Option<Vec<u8>>)>> {
-    let current = pal::screenshot()?;
+    let current = tokio::task::spawn_blocking(pal::screenshot).await??;
     let changed = match &state.last_screenshot {
         Some(last) => region_changed(last, &current.image, region),
         None => true,
@@ -1123,7 +1130,7 @@ async fn reply_screenshot(
     id: usize,
     bounds: Option<(usize, usize, usize, usize)>,
 ) -> anyhow::Result<(ComputerUseResponse, Option<Vec<u8>>)> {
-    let screenshot = pal::screenshot()?;
+    let screenshot = tokio::task::spawn_blocking(pal::screenshot).await??;
     image_response(id, &screenshot, bounds)
 }
 
