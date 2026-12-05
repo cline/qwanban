@@ -1,42 +1,22 @@
-# sv
+# Observatory
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+Observatory is the Svelte web app for watching `qbt` computer-use sessions and managing [Control Tower](../control-tower/README.md) jobs.
 
-## Creating a project
+- **Standalone mode** (`/`): Connects directly to one or more `qbt` WebSocket ports (such as `localhost:5678`) and displays each host's live screenshot, driver transcript, computer-user transcript, and computer actions.
+- **Control Tower mode** (`/tower`): Built into a static bundle served by the `control-tower` binary (`ui_dir`) for submitting jobs, watching relayed worker streams, and downloading result archives.
 
-If you're seeing this, you've probably already done this step. Congrats!
-
-```sh
-# create a new project
-npx sv create my-app
-```
-
-To recreate this project with the same configuration:
+## Development
 
 ```sh
-# recreate this project
-bun x sv@0.16.2 create --template minimal --types ts --add mcp="ide:other+setup:local" playwright eslint prettier --install bun observatory
+bun install
+bun run dev
 ```
 
-## Developing
-
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
+## Build static assets for Control Tower
 
 ```sh
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
+bun install --frozen-lockfile
+bun run build:tower
 ```
 
-## Building
-
-To create a production version of your app:
-
-```sh
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
-
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+The static build outputs to `observatory/build/`.

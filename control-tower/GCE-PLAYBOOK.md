@@ -1,29 +1,24 @@
 # Deploy Friendzone and Control Tower on GCE
 
-Run both services on one trusted Ubuntu VM with an attached `control-tower` service account. Keep both management UIs on loopback, reach them through IAP + SSH, and put disposable Windows workers in a separate subnet. Only the controller subnet gets Cloud NAT. Workers get no external IP and no service account.
+This guide deploys [Control Tower](README.md) and [Friendzone](https://github.com/dominiccooney/friendzone) on a single Ubuntu controller VM in Google Compute Engine (GCE) to run disposable Windows computer-use worker VMs safely.
 
-This playbook creates billable resources. Run the cloud commands yourself from **Cloud Shell or another trusted administrator shell**, not a worker. No Windows ADC setup or service-account key is needed. The operator still needs ordinary `gcloud` login for SSH/IAP.
+- **Controller VM**: Runs Ubuntu 24.04 with an attached `control-tower` service account, hosts both services, and keeps their management UIs (`127.0.0.1:8081` and `127.0.0.1:8090`) on loopback for operator access over IAP + SSH.
+- **Worker VMs**: Boot in a separate subnet without external IPs, Cloud NAT, or service accounts. VPC firewall rules restrict worker traffic to the controller's Friendzone proxy (`8080`), Friendzone bootstrap (`8082`), and Control Tower callback port (`8091`).
 
-## Release and readiness
+This guide creates billable cloud resources. Run the `gcloud` commands from **Cloud Shell or an administrator workstation**, never from a worker VM.
 
-Use these public, pinned source revisions:
+## Prerequisites and source revisions
 
-| Repository | Revision | What it provides |
+| Repository | Revision | Purpose |
 | --- | --- | --- |
-| `dominiccooney/qwanban`, branch `main` | `b1c070d93531f3874337124851793380bb632471` | Control Tower, official GCE SDK/ADC, worker profiles, callback derivation, ledger recovery; qbt observatory protocol |
-| `dominiccooney/friendzone`, branch `master` | `ce63da16c001d9cfb15df843b5379c3199ef8807` | Atomic IP ownership transfer, instance-local metadata protection, unattended Windows CA setup |
+| `dominiccooney/qwanban` (`main`) | `b1c070d93531f3874337124851793380bb632471` | Control Tower, Observatory UI, and `qbt` |
+| `dominiccooney/friendzone` (`master`) | `ce63da16c001d9cfb15df843b5379c3199ef8807` | Credential proxy, guest bootstrap, and Windows CA setup |
 
-Control Tower is included on qwanban `main`. Clones below need no GitHub credentials; check out the pinned application revisions rather than relying on moving branch heads. The playbook itself may be newer than the pinned application revision.
+Before starting, prepare:
 
-Local validation: 29 Control Tower Rust tests, its packaged Rust/static-Svelte browser test, Svelte checks, Clippy, and ten focused Friendzone integration/bootstrap/contract tests passed on Windows. The fenced shell commands pass Bash/PowerShell syntax checks, and the generated Control Tower YAML parses through the real CLI. **A Linux build, systemd/nftables execution, Windows image boot, real GCE lifecycle and network-isolation checks still need the acceptance run below.** The full qbt suite did not finish locally. Passing local fixtures is not evidence that cloud permissions or firewalls work.
-
-Before starting, have:
-
-- A dedicated automation project with billing enabled and enough CPU/disk quota. Keep production VMs out: the controller role can delete instances in this project, not only names beginning `ct-`.
-- Administrator access to enable APIs, create IAM roles/service accounts, networking and the controller VM. Give the runtime account none of those administrative powers.
-- A self-contained Windows image built for GCE, with the Google guest environment, qbt, your compatible Cline build, browser, zstd packer and task launcher already installed. This deployment does not download/install the worker agent at boot.
-- An image launcher that reads Control Tower metadata, retries Friendzone approval, runs setup as the actual agent account, reports failure/completion and uploads results before completion. See [the image contract](README.md#image-contract).
-- A decision about Windows activation. Direct activation is outside the worker egress allowlist below. Validate that the image works under this policy before running real jobs; do not add worker NAT to fix a boot problem.
+- **A dedicated GCP project** with billing enabled. Keep unrelated VMs out of this project: the controller IAM role can delete instances in the project.
+- **A self-contained Windows worker image** with the Google guest environment, `qbt` (and `qbt service` installed as `SYSTEM` if testing UAC prompts), Cline, and [`control-tower/worker/worker.ps1`](worker/worker.ps1) pre-installed. See [Worker VM contract](README.md#worker-vm-contract).
+- **Windows activation**: Worker egress is blocked except to the controller, so confirm your Windows evaluation or KMS setup works without direct internet access.
 
 ## 1. Create identity and networking — administrator shell
 
@@ -439,17 +434,15 @@ In Friendzone Settings, create the required escrow entries. For the first smoke 
 
 ## 7. Confirm the Windows image contract
 
-The image launcher must do these steps; the playbook does not invent a second agent runner:
+The worker image launcher performs seven steps at boot:
 
-1. Read `control-tower-job-id`, `control-tower-worker-url`, `control-tower-prompt`, `control-tower-setup-script`, and the configured `friendzone-bootstrap-url` from its **own** metadata server using `Metadata-Flavor: Google`. Use direct requests, not the proxy. Decode scripts as UTF-8.
-2. Derive the Friendzone name as `ct-` + the job UUID without hyphens. Retry the broker's `/bootstrap/hello?container=...` until the response says `approved: true`; a 200 or a downloaded setup script alone is not approval.
-3. As LocalSystem/elevated provisioning, download `/bootstrap/windows-ca.ps1` and run it to install the public CA into `LocalMachine\Root`, with a download-success check. Initial HTTP trust relies on the protected VPC/controller, not cryptographic server authentication.
-4. As the account running Cline, download `/bootstrap/setup?shell=powershell&container=...`, run it, then explicitly dot-source `%APPDATA%\friendzone\friendzone-proxy-env.ps1` in the task launcher. A scheduled task using `-NoProfile` will not load PowerShell profile hooks automatically. Do not set worker `NO_PROXY=*`; it would bypass the credential proxy. Bypass only its own loopback/metadata and direct controller callback/bootstrap destinations.
-5. Dot-source `control-tower/worker/worker.ps1`, run `Initialize-QwanbanWorkerJob` for the interactive user (`qa`), and dot-source the generated `job-env.ps1`. This isolates `CLINE_SESSION_DATA_DIR`, `CLINE_DB_DATA_DIR`, `CLINE_LOG_PATH`, `CLINE_HOOKS_LOG_PATH`, and `QBT_ARTIFACT_ROOT` under `<RunsRoot>/<job-id>/` with `CLINE_SESSION_BACKEND_MODE=local` while preserving `~/.cline` for Friendzone's plugin and provider settings.
-6. Start qbt's agent listener on guest loopback with `--artifact-root $env:QBT_ARTIFACT_ROOT`; expose its configured observatory port through Windows Firewall only to the controller private IP. The VPC rule does not open Windows Firewall for you. Start the interactive Cline session only after bootstrap and launcher checks succeed (`CLINE_COMPUTER_USE_PORT` is registered only in interactive TUI mode, not headless `--prompt`/`--yolo`/`--output json`).
-7. After the interactive agent exits, call `Complete-QwanbanWorkerJob -JobRoot $env:CONTROL_TOWER_JOB_ROOT -Outcome completed|failed -StopQbt`. It requests `shutdown_backend` on loopback, verifies writer quiescence and `qbt/journal/events.jsonl`, builds an immutable `package/results.tar.zst` with `C:\Windows\System32\tar.exe --zstd -cf`, uploads `/jobs/JOB_UUID/artifact` first, and only then POSTs `{"outcome":"completed"}` or `{"outcome":"failed"}` to `/jobs/JOB_UUID/complete`. No NAT/proxy must change the callback's source IP.
-
-If the task launcher runs in a container, use networking that preserves the VM's unique private IP toward the controller. Worker-to-controller NAT through a shared gateway is unsupported. Include transcripts/screenshots in the final packet if you need them after VM deletion; the live qbt journal does not persist on the controller.
+1. Read `control-tower-job-id`, `control-tower-worker-url`, `control-tower-prompt`, `control-tower-setup-script`, and `friendzone-bootstrap-url` directly from the VM's metadata server (`Metadata-Flavor: Google`, bypassing any HTTP proxy) and decode the values as UTF-8.
+2. Compute the Friendzone guest name (`ct-` followed by the job UUID without hyphens) and poll `/bootstrap/hello?container=...` until the response contains `"approved": true`.
+3. As `LocalSystem`, download and run `/bootstrap/windows-ca.ps1` to install the Friendzone root CA into `LocalMachine\Root`.
+4. As the interactive user account (`qa`), download and run `/bootstrap/setup?shell=powershell&container=...`, then dot-source `%APPDATA%\friendzone\friendzone-proxy-env.ps1`. Leave `NO_PROXY` scoped to loopback, metadata, and the controller's callback/bootstrap addresses so LLM and GitHub requests go through Friendzone.
+5. Dot-source `control-tower/worker/worker.ps1`, run `Initialize-QwanbanWorkerJob`, and dot-source the generated `job-env.ps1` to create an isolated `<RunsRoot>/<job-id>/` directory for Cline and `qbt` while keeping `~/.cline` intact for Friendzone's plugin and provider settings.
+6. Start `qbt serve` on guest loopback with `--artifact-root $env:QBT_ARTIFACT_ROOT`, open the Observatory port in Windows Firewall only for the controller's private IP, and run the interactive Cline session.
+7. When Cline exits, call `Complete-QwanbanWorkerJob -JobRoot $env:CONTROL_TOWER_JOB_ROOT -Outcome completed|failed -StopQbt` to stop `qbt`, pack `package/results.tar.zst`, upload `/jobs/JOB_UUID/artifact`, and POST the outcome to `/jobs/JOB_UUID/complete`.
 
 ## 8. Run one disposable job, then exercise recovery
 

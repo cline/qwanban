@@ -44,13 +44,21 @@ pub(crate) use foreground::{CapturedScreenshot, ForegroundWindow};
 pub(crate) fn screenshot() -> anyhow::Result<CapturedScreenshot> {
     #[cfg(target_os = "windows")]
     {
-        retry_read_once(|| foreground::capture(|| ScreenSampler::new()?.screenshot()))
+        if crate::windows_worker::is_secure_desktop_active().unwrap_or(false) {
+            return crate::windows_worker::client_screenshot();
+        }
+        screenshot_local()
     }
 
     #[cfg(not(target_os = "windows"))]
     {
         foreground::capture(|| ScreenSampler::new()?.screenshot())
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn screenshot_local() -> anyhow::Result<CapturedScreenshot> {
+    retry_read_once(|| foreground::capture(|| ScreenSampler::new()?.screenshot()))
 }
 
 #[cfg(target_os = "windows")]

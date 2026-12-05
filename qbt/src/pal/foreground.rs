@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::ScreenshotImage;
 
@@ -15,7 +15,7 @@ mod os_impl;
 /// OS-observed foreground window, not editable-control focus or authority to
 /// send input. Titles are untrusted application content. A missing field is
 /// unavailable; an empty title is a known untitled window.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ForegroundWindow {
     pub(crate) executable: Option<String>,
     pub(crate) title: Option<String>,

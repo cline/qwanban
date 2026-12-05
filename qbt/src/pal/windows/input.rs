@@ -1,4 +1,5 @@
 use anyhow::anyhow;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, VkKeyScanExW};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -75,40 +76,26 @@ fn input_of_key(key: Key, action: winput::Action) -> anyhow::Result<Input> {
 
 // TODO: Without a "henkan" key, or parsing shift specifiers in input_of_key(Key::Literal(...)) it
 // may be difficult for the agent to type some things with CJK keyboard layouts.
-pub(crate) fn send_key_down(key: Key) -> anyhow::Result<()> {
-    let input = input_of_key(key, winput::Action::Press)?;
-    if winput::send_inputs(&[input]) == 1 {
-        Ok(())
-    } else {
-        Err(winput::WindowsError::from_last_error().into())
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+impl MouseButton {
+    fn to_winput(self) -> winput::Button {
+        match self {
+            MouseButton::Left => winput::Button::Left,
+            MouseButton::Middle => winput::Button::Middle,
+            MouseButton::Right => winput::Button::Right,
+        }
     }
 }
 
-pub(crate) fn send_key_up(key: Key) -> anyhow::Result<()> {
-    let input = input_of_key(key, winput::Action::Release)?;
-    if winput::send_inputs(&[input]) == 1 {
-        Ok(())
-    } else {
-        Err(winput::WindowsError::from_last_error().into())
-    }
-}
-
-pub(crate) fn cursor_position() -> anyhow::Result<(usize, usize)> {
-    let mut cursor_info = CURSORINFO {
-        cbSize: size_of::<CURSORINFO>() as u32,
-        ..Default::default()
-    };
-    unsafe {
-        GetCursorInfo(&mut cursor_info)?;
-    }
-    Ok((
-        cursor_info.ptScreenPos.x as usize,
-        cursor_info.ptScreenPos.y as usize,
-    ))
-}
-
-pub(crate) async fn mouse_move_to((end_x, end_y): (i32, i32)) -> anyhow::Result<()> {
-    let (start_x, start_y) = cursor_position()?;
+pub(crate) async fn mouse_move_to_local((end_x, end_y): (i32, i32)) -> anyhow::Result<()> {
+    let (start_x, start_y) = cursor_position_local()?;
     let start_x = start_x as i32;
     let start_y = start_y as i32;
 
@@ -128,24 +115,39 @@ pub(crate) async fn mouse_move_to((end_x, end_y): (i32, i32)) -> anyhow::Result<
     Ok(())
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub(crate) enum MouseButton {
-    Left,
-    Right,
-    Middle,
-}
-
-impl MouseButton {
-    fn to_winput(self) -> winput::Button {
-        match self {
-            MouseButton::Left => winput::Button::Left,
-            MouseButton::Middle => winput::Button::Middle,
-            MouseButton::Right => winput::Button::Right,
-        }
+pub(crate) fn send_key_down_local(key: Key) -> anyhow::Result<()> {
+    let input = input_of_key(key, winput::Action::Press)?;
+    if winput::send_inputs(&[input]) == 1 {
+        Ok(())
+    } else {
+        Err(winput::WindowsError::from_last_error().into())
     }
 }
 
-pub(crate) async fn mouse_down(button: MouseButton) -> anyhow::Result<()> {
+pub(crate) fn send_key_up_local(key: Key) -> anyhow::Result<()> {
+    let input = input_of_key(key, winput::Action::Release)?;
+    if winput::send_inputs(&[input]) == 1 {
+        Ok(())
+    } else {
+        Err(winput::WindowsError::from_last_error().into())
+    }
+}
+
+pub(crate) fn cursor_position_local() -> anyhow::Result<(usize, usize)> {
+    let mut cursor_info = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetCursorInfo(&mut cursor_info)?;
+    }
+    Ok((
+        cursor_info.ptScreenPos.x as usize,
+        cursor_info.ptScreenPos.y as usize,
+    ))
+}
+
+pub(crate) fn mouse_down_local(button: MouseButton) -> anyhow::Result<()> {
     let input = Input::from_button(button.to_winput(), winput::Action::Press);
     if winput::send_inputs(&[input]) == 1 {
         Ok(())
@@ -154,7 +156,7 @@ pub(crate) async fn mouse_down(button: MouseButton) -> anyhow::Result<()> {
     }
 }
 
-pub(crate) async fn mouse_up(button: MouseButton) -> anyhow::Result<()> {
+pub(crate) fn mouse_up_local(button: MouseButton) -> anyhow::Result<()> {
     let input = Input::from_button(button.to_winput(), winput::Action::Release);
     if winput::send_inputs(&[input]) == 1 {
         Ok(())
@@ -163,7 +165,7 @@ pub(crate) async fn mouse_up(button: MouseButton) -> anyhow::Result<()> {
     }
 }
 
-pub(crate) async fn mouse_scroll(clicks: &f64, direction: &ScrollDirection) -> anyhow::Result<()> {
+pub(crate) fn mouse_scroll_local(clicks: &f64, direction: &ScrollDirection) -> anyhow::Result<()> {
     let sign = match direction {
         ScrollDirection::Up | ScrollDirection::Left => -1.0,
         ScrollDirection::Down | ScrollDirection::Right => 1.0,
@@ -180,4 +182,65 @@ pub(crate) async fn mouse_scroll(clicks: &f64, direction: &ScrollDirection) -> a
     } else {
         Err(winput::WindowsError::from_last_error().into())
     }
+}
+
+pub(crate) fn send_key_down(key: Key) -> anyhow::Result<()> {
+    if crate::windows_worker::is_secure_desktop_active().unwrap_or(false) {
+        return crate::windows_worker::client_send_key_down(key);
+    }
+    send_key_down_local(key)
+}
+
+pub(crate) fn send_key_up(key: Key) -> anyhow::Result<()> {
+    if crate::windows_worker::is_secure_desktop_active().unwrap_or(false) {
+        return crate::windows_worker::client_send_key_up(key);
+    }
+    send_key_up_local(key)
+}
+
+pub(crate) fn cursor_position() -> anyhow::Result<(usize, usize)> {
+    if crate::windows_worker::is_secure_desktop_active().unwrap_or(false) {
+        return crate::windows_worker::client_cursor_position();
+    }
+    cursor_position_local()
+}
+
+pub(crate) async fn mouse_move_to(coords: (i32, i32)) -> anyhow::Result<()> {
+    if crate::windows_worker::is_secure_desktop_active().unwrap_or(false) {
+        return tokio::task::spawn_blocking(move || {
+            crate::windows_worker::client_mouse_move_to(coords)
+        })
+        .await?;
+    }
+    mouse_move_to_local(coords).await
+}
+
+pub(crate) async fn mouse_down(button: MouseButton) -> anyhow::Result<()> {
+    if crate::windows_worker::is_secure_desktop_active().unwrap_or(false) {
+        return tokio::task::spawn_blocking(move || {
+            crate::windows_worker::client_mouse_down(button)
+        })
+        .await?;
+    }
+    mouse_down_local(button)
+}
+
+pub(crate) async fn mouse_up(button: MouseButton) -> anyhow::Result<()> {
+    if crate::windows_worker::is_secure_desktop_active().unwrap_or(false) {
+        return tokio::task::spawn_blocking(move || crate::windows_worker::client_mouse_up(button))
+            .await?;
+    }
+    mouse_up_local(button)
+}
+
+pub(crate) async fn mouse_scroll(clicks: &f64, direction: &ScrollDirection) -> anyhow::Result<()> {
+    if crate::windows_worker::is_secure_desktop_active().unwrap_or(false) {
+        let clicks = *clicks;
+        let direction = *direction;
+        return tokio::task::spawn_blocking(move || {
+            crate::windows_worker::client_mouse_scroll(clicks, direction)
+        })
+        .await?;
+    }
+    mouse_scroll_local(clicks, direction)
 }
