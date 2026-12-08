@@ -1,8 +1,9 @@
 use crate::pal;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub(crate) enum Key {
     Alt, // Note, called alt (lowercase) in X11 keysym spelling
     BackSpace,
